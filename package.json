@@ -1,0 +1,38 @@
+{
+  "name": "@local/prompt-refiner",
+  "version": "0.2.0",
+  "private": true,
+  "description": "DSH prompt refiner: rewrite the composer draft with an LLM, preserve references and trigger phrases, and undo back to the original.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "MODEL-PICKER.md",
+    "TRIGGER-CATALOG.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check index.js && node --check client.js && node --check src/refine-core.mjs && node --check src/trigger-catalog.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

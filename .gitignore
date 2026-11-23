@@ -1,0 +1,13 @@
+node_modules/
+*.log
+*.bak
+*.bak-*
+*.backup-*
+backup-*/
+.DS_Store
+Thumbs.db
+*.zip
+*.7z
+coverage/
+.idea/
+.vscode/

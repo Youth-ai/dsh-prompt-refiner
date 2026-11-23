@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Prompt Refiner">
+  <defs>
+    <linearGradient id="pr-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f8cff"/>
+      <stop offset="1" stop-color="#7b5cff"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#pr-grad)"/>
+  <path d="M21 43 L37 19 L45 26 L28 46 L20 47 Z" fill="#ffffff" opacity="0.96"/>
+  <circle cx="23.2" cy="43.4" r="1.7" fill="#4f8cff"/>
+  <path d="M45 13 l1.7 3.6 3.6 1.7 -3.6 1.7 -1.7 3.6 -1.7 -3.6 -3.6 -1.7 3.6 -1.7 z" fill="#ffe27a"/>
+  <path d="M46.5 39 l1.1 2.4 2.4 1.1 -2.4 1.1 -1.1 2.4 -1.1 -2.4 -2.4 -1.1 2.4 -1.1 z" fill="#ffe27a" opacity="0.9"/>
+</svg>

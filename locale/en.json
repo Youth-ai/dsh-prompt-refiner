@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Prompt Refiner",
+    "description": "Refine the current composer draft with an LLM while preserving meaning, references, and trigger phrases; undo back to the original anytime."
+  }
+}

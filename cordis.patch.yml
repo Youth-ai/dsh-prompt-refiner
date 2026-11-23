@@ -1,0 +1,6 @@
+# prompt-refiner bundle patch: insert one plugin row into the active profile.
+# Install via plugin_manager (or a profile that lists this directory as a bundle);
+# do not hand-edit the user's own cordis.patch.yml.
+- insert:
+    - id: prompt-refiner
+      name: '@local/prompt-refiner'
