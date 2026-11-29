@@ -24,6 +24,23 @@
   var PH_CLOSE = '\u27E7';
   var DEFAULT_WATCHDOG_MS = 50000;
 
+  // A claimed composer is NOT a read-only composer: the leading command chip
+  // (e.g. /brainstorm) is a real node that must survive the refinement. This
+  // helper returns the exact prefix (command spelling plus its separator, when
+  // present) only when the draft really starts with that command token.
+  function commandPrefixOf(draft, token) {
+    if (typeof draft !== 'string' || typeof token !== 'string' || token.length === 0) return null;
+    var spelling = token.trimEnd();
+    if (spelling.length === 0 || spelling.charAt(0) !== '/') return null;
+    if (draft.slice(0, spelling.length) !== spelling) return null;
+    if (draft.length === spelling.length) return spelling;
+    var next = draft.charAt(spelling.length);
+    if (next === ' ' || next === '\t' || next === '\n' || next === '\r') {
+      return spelling + next;
+    }
+    return null;
+  }
+
   function assessEligibility(input, caps) {
     if (input === null || typeof input !== 'object') {
       return { eligible: false, code: 'no-input' };
@@ -34,8 +51,15 @@
     var attachmentIds = input.attachmentIds;
     var claim = input.claim;
     if (typeof draft !== 'string') return { eligible: false, code: 'no-draft' };
-    if (phase !== 'plain') return { eligible: false, code: 'phase' };
-    if (draft.trim().length === 0) return { eligible: false, code: 'empty' };
+    var commandPrefix = null;
+    if (phase === 'claimed') {
+      commandPrefix = commandPrefixOf(draft, claim && claim.token);
+      if (commandPrefix === null) return { eligible: false, code: 'claim' };
+    } else if (phase !== 'plain') {
+      return { eligible: false, code: 'phase' };
+    }
+    var body = commandPrefix === null ? draft : draft.slice(commandPrefix.length);
+    if (body.trim().length === 0) return { eligible: false, code: 'empty' };
     if (draft.length > MAX_INPUT_CHARS) return { eligible: false, code: 'too-long' };
     if (!Array.isArray(occurrences)) return { eligible: false, code: 'occurrences-unknown' };
     // Reference chips are refinable only when the runtime exposes the write
@@ -46,7 +70,9 @@
       return { eligible: false, code: 'reference-chip' };
     }
     if (!Array.isArray(attachmentIds)) return { eligible: false, code: 'attachments-unknown' };
-    if (claim !== undefined && claim !== null) return { eligible: false, code: 'claim' };
+    if (claim !== undefined && claim !== null && phase !== 'claimed') {
+      return { eligible: false, code: 'claim' };
+    }
     if (draft.indexOf('>') !== -1) return { eligible: false, code: 'angle' };
     REFERENCE_PLACEHOLDER_RE.lastIndex = 0;
     if (REFERENCE_PLACEHOLDER_RE.test(draft)) return { eligible: false, code: 'reference-chip' };
@@ -147,7 +173,11 @@
   function isApplyAllowed(captured, current) {
     if (!captured || !current) return false;
     if (captured.sessionId !== current.sessionId) return false;
-    if (current.phase !== 'plain') return false;
+    if (current.phase === 'claimed') {
+      if (commandPrefixOf(current.draft, current.claim && current.claim.token) === null) return false;
+    } else if (current.phase !== 'plain') {
+      return false;
+    }
     if (captured.draftRev !== current.draftRev) return false;
     return true;
   }
@@ -311,13 +341,14 @@
       if (!act || typeof act.captureInsertion !== 'function') { setError('apply-failed'); return false; }
       if (typeof fetchImpl !== 'function') { setError('no-fetch'); return false; }
       var hasRefs = Array.isArray(snap.occurrences) && snap.occurrences.length > 0;
-      if (hasRefs) {
+      var hasCommand = snap.phase === 'claimed';
+      if (hasRefs || hasCommand) {
         // Chips path rebuilds real chips from the runtime input snapshot
         // (snap.draft + snap.occurrences) and writes them back atomically via
-        // setDraft({ text, references }). It does NOT depend on
+        // setDraft({ text, references, command }). It does NOT depend on
         // captureStructuredDraft / applyStructuredDraft, which the real runtime
         // does not expose.
-        if (typeof act.setDraft !== 'function') { setError('reference-chip'); return false; }
+        if (typeof act.setDraft !== 'function') { setError(hasRefs ? 'reference-chip' : 'claim'); return false; }
       } else if (typeof act.insertText !== 'function') {
         setError('apply-failed'); return false;
       }
@@ -333,22 +364,49 @@
       var rev = span.draftRev;
       var before = snap.draft;
       if (typeof before !== 'string') { setError('no-draft'); return false; }
+      var commandPrefix = null;
+      var commandToken = hasCommand ? snap.claim.token : null;
+      if (hasCommand) {
+        commandPrefix = commandPrefixOf(before, snap.claim && snap.claim.token);
+        if (commandPrefix === null) { setError('claim'); return false; }
+      }
+      function makeBodyDoc(bodyText, references) {
+        var out = { text: bodyText, references: references || [] };
+        if (!hasCommand) return out;
+        out.text = commandPrefix + bodyText;
+        out.references = (references || []).map(function (r) {
+          var c = {};
+          for (var k in r) { if (Object.prototype.hasOwnProperty.call(r, k)) c[k] = r[k]; }
+          c.offset = r.offset + commandPrefix.length;
+          return c;
+        });
+        out.command = { token: commandToken };
+        return out;
+      }
 
       // Build the text actually sent to the model. Text-only: the raw draft
       // (unchanged behavior). Chips: capture the structured document, replace
       // every reference span with a reversible ⟦REF_n⟧ token, and send ONLY the
       // masked text — never the @path projection, labels, refs, or file content.
+      // A claimed command chip is kept as a structured prefix; only the body
+      // after it is sent to the model.
       var mask = null;
       var beforeDoc = null;
       var sendText = before;
+      if (hasCommand && !hasRefs) {
+        beforeDoc = { text: before, references: [], command: { token: snap.claim.token } };
+        sendText = before.slice(commandPrefix.length);
+      }
       if (hasRefs) {
         // Build the structured document from the ALREADY-CAPTURED input snapshot
         // (snap.draft + snap.occurrences), which share the clipboard coordinate
         // system. No captureStructuredDraft call: the real runtime does not
         // provide it. Any malformed occurrence fails closed before we send.
         var refsFromSnap = [];
+        var refsFull = [];
         var prevRefEnd = -1;
         var refsOk = true;
+        var bodyOffset = hasCommand ? commandPrefix.length : 0;
         for (var ri = 0; ri < snap.occurrences.length; ri++) {
           var o = snap.occurrences[ri] || {};
           var clip = typeof o.clipboardText === 'string' ? o.clipboardText : '';
@@ -357,20 +415,30 @@
           if (
             typeof off !== 'number' || typeof len !== 'number' || off < 0 || len <= 0 ||
             clip.length === 0 || len !== clip.length || off < prevRefEnd ||
-            before.slice(off, off + len) !== clip
+            off < bodyOffset || before.slice(off, off + len) !== clip
           ) { refsOk = false; break; }
           prevRefEnd = off + len;
-          refsFromSnap.push({
+          var fullRef = {
             source: o.source, ref: o.ref, label: o.label,
             appearance: o.appearance,
             clipboardText: clip, offset: off, length: len,
             invalid: o.invalid
+          };
+          refsFull.push(fullRef);
+          refsFromSnap.push({
+            source: fullRef.source, ref: fullRef.ref, label: fullRef.label,
+            appearance: fullRef.appearance,
+            clipboardText: fullRef.clipboardText,
+            offset: fullRef.offset - bodyOffset,
+            length: fullRef.length,
+            invalid: fullRef.invalid
           });
         }
         if (!refsOk) { setError('reference-chip'); return false; }
-        var doc = { text: before, references: refsFromSnap };
+        var doc = { text: before.slice(bodyOffset), references: refsFromSnap };
         mask = maskReferences(doc);
-        beforeDoc = { text: doc.text, references: doc.references };
+        beforeDoc = { text: before, references: refsFull };
+        if (hasCommand) beforeDoc.command = { token: snap.claim.token };
         sendText = mask.masked;
       }
       var mySession = getSessionId();
@@ -432,12 +500,12 @@
         if (!capNow2 || capNow2.draftRev !== rev) { if (myReq === reqId) { busy = false; abort = null; setError('draft-changed'); } return; }
         var rr2 = restoreReferences(parsed2.refined, mask.slots, mask.refs);
         if (!rr2.ok) { if (myReq === reqId) { busy = false; abort = null; setError('reference-token-invalid'); } return; }
-        var newDoc2 = { text: rr2.text, references: rr2.references };
+        var newDoc2 = makeBodyDoc(rr2.text, rr2.references);
         var appliedDoc2;
         try { appliedDoc2 = act.setDraft(newDoc2); } catch (e) { appliedDoc2 = false; }
         if (appliedDoc2 === false) { if (myReq === reqId) { busy = false; abort = null; setError('apply-failed'); } return; }
         abort = null;
-        captureAfterRev(before, rr2.text, rev, mySession, myReq, { beforeDoc: beforeDoc, afterDoc: newDoc2 });
+        captureAfterRev(before, newDoc2.text, rev, mySession, myReq, { beforeDoc: beforeDoc, afterDoc: newDoc2 });
       }
 
       function handleData(data) {
@@ -510,12 +578,22 @@
             if (myReq === reqId) { busy = false; abort = null; setError('reference-token-invalid'); }
             return;
           }
-          var newDoc = { text: rr.text, references: rr.references };
+          var newDoc = makeBodyDoc(rr.text, rr.references);
           var appliedDoc;
           try { appliedDoc = act.setDraft(newDoc); } catch (e) { appliedDoc = false; }
           if (appliedDoc === false) { if (myReq === reqId) { busy = false; abort = null; setError('apply-failed'); } return; }
           abort = null;
-          captureAfterRev(before, rr.text, rev, mySession, myReq, { beforeDoc: beforeDoc, afterDoc: newDoc });
+          captureAfterRev(before, newDoc.text, rev, mySession, myReq, { beforeDoc: beforeDoc, afterDoc: newDoc });
+          return;
+        }
+
+        if (hasCommand) {
+          var newDocC = makeBodyDoc(parsed.refined, []);
+          var appliedC;
+          try { appliedC = act.setDraft(newDocC); } catch (e) { appliedC = false; }
+          if (appliedC === false) { if (myReq === reqId) { busy = false; abort = null; setError('apply-failed'); } return; }
+          abort = null;
+          captureAfterRev(before, newDocC.text, rev, mySession, myReq, { beforeDoc: beforeDoc, afterDoc: newDocC });
           return;
         }
 
@@ -583,9 +661,11 @@
         return false;
       }
       if (isChipsUndo) {
-        // Restore the ORIGINAL reference chips (text + identities) atomically.
+        // Restore the ORIGINAL reference chips / command chip atomically.
+        var beforeUndo = { text: undo.beforeDoc.text, references: undo.beforeDoc.references };
+        if (undo.beforeDoc.command) beforeUndo.command = undo.beforeDoc.command;
         var appliedDoc;
-        try { appliedDoc = act.setDraft({ text: undo.beforeDoc.text, references: undo.beforeDoc.references }); }
+        try { appliedDoc = act.setDraft(beforeUndo); }
         catch (e) { appliedDoc = false; }
         if (appliedDoc === false) { setError('undo-failed'); return false; }
         undo = null; errorCode = null; notify(); return true;

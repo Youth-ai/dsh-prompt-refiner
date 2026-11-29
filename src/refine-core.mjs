@@ -100,14 +100,34 @@ const MASK_VERSION_RE = /\b\d+(?:\.\d+){2,}(?:-[0-9A-Za-z.]+)?\b/g;
  * @param {{ structured?: boolean }} [caps] runtime capability flag (chips need structured capture)
  * @returns {{ eligible: boolean, code: string }}
  */
+export function commandPrefixOf(draft, token) {
+  if (typeof draft !== 'string' || typeof token !== 'string' || token.length === 0) return null;
+  const spelling = token.trimEnd();
+  if (spelling.length === 0 || spelling.charAt(0) !== '/') return null;
+  if (draft.slice(0, spelling.length) !== spelling) return null;
+  if (draft.length === spelling.length) return spelling;
+  const next = draft.charAt(spelling.length);
+  if (next === ' ' || next === '\t' || next === '\n' || next === '\r') {
+    return spelling + next;
+  }
+  return null;
+}
+
 export function assessEligibility(input, caps) {
   if (input === null || typeof input !== 'object') {
     return { eligible: false, code: 'no-input' };
   }
   const { phase, draft, occurrences, attachmentIds, claim } = input;
   if (typeof draft !== 'string') return { eligible: false, code: 'no-draft' };
-  if (phase !== 'plain') return { eligible: false, code: 'phase' };
-  if (draft.trim().length === 0) return { eligible: false, code: 'empty' };
+  let commandPrefix = null;
+  if (phase === 'claimed') {
+    commandPrefix = commandPrefixOf(draft, claim && claim.token);
+    if (commandPrefix === null) return { eligible: false, code: 'claim' };
+  } else if (phase !== 'plain') {
+    return { eligible: false, code: 'phase' };
+  }
+  const body = commandPrefix === null ? draft : draft.slice(commandPrefix.length);
+  if (body.trim().length === 0) return { eligible: false, code: 'empty' };
   if (draft.length > MAX_INPUT_CHARS) return { eligible: false, code: 'too-long' };
   if (!Array.isArray(occurrences)) return { eligible: false, code: 'occurrences-unknown' };
   // Reference chips (file/folder/session) are refinable PROVIDED the runtime
@@ -119,7 +139,9 @@ export function assessEligibility(input, caps) {
     return { eligible: false, code: 'reference-chip' };
   }
   if (!Array.isArray(attachmentIds)) return { eligible: false, code: 'attachments-unknown' };
-  if (claim !== undefined && claim !== null) return { eligible: false, code: 'claim' };
+  if (claim !== undefined && claim !== null && phase !== 'claimed') {
+    return { eligible: false, code: 'claim' };
+  }
   if (draft.includes('>')) return { eligible: false, code: 'angle' };
   REFERENCE_PLACEHOLDER_RE.lastIndex = 0;
   if (REFERENCE_PLACEHOLDER_RE.test(draft)) return { eligible: false, code: 'reference-chip' };
@@ -720,7 +742,11 @@ export function undoAvailability(state, current = {}) {
 export function isApplyAllowed(captured, current) {
   if (!captured || !current) return false;
   if (captured.sessionId !== current.sessionId) return false;
-  if (current.phase !== 'plain') return false;
+  if (current.phase === 'claimed') {
+    if (commandPrefixOf(current.draft, current.claim && current.claim.token) === null) return false;
+  } else if (current.phase !== 'plain') {
+    return false;
+  }
   if (captured.draftRev !== current.draftRev) return false;
   return true;
 }

@@ -41,6 +41,7 @@ function makeEnv(initial, watchdogMs) {
   );
   const editor = { draft: state.draft, rev: state.draftRev };
   let sid = 's1';
+  let lastSetDraft = null;
   const f = makeFetch();
   const inputActions = {
     captureInsertion() { return { start: 0, end: editor.draft.length, draftRev: editor.rev }; },
@@ -52,7 +53,11 @@ function makeEnv(initial, watchdogMs) {
       state.draftRev = editor.rev;
       return true;
     },
-    setDraft(t) { editor.draft = t; editor.rev += 1; state.draft = t; state.draftRev = editor.rev; },
+    setDraft(t) {
+      lastSetDraft = t;
+      const text = typeof t === 'string' ? t : (t && typeof t.text === 'string' ? t.text : '');
+      editor.draft = text; editor.rev += 1; state.draft = text; state.draftRev = editor.rev;
+    },
     setAttachments(ids) { state.attachmentIds = ids; }, // attachments do NOT bump rev
     // user types directly in the editor: editor rev advances, snapshot is stale
     userExternalEdit(t) { editor.draft = t; editor.rev += 1; },
@@ -67,7 +72,7 @@ function makeEnv(initial, watchdogMs) {
     notify: () => {},
     watchdogMs: watchdogMs,
   });
-  return { state, editor, inputActions, controller, f, setSession: (v) => { sid = v; } };
+  return { state, editor, inputActions, controller, f, lastSetDraft: () => lastSetDraft, setSession: (v) => { sid = v; } };
 }
 
 function makeAsyncEnv() {
@@ -360,4 +365,48 @@ test('user cancel beats the watchdog: errorCode stays aborted', async () => {
   await sleep(60); // watchdog window passes but cancel already cleared the timer
   assert.equal(env.controller.getState().busy, false);
   assert.equal(env.controller.getState().errorCode, 'aborted');
+});
+
+test('claimed command chip: only the body is sent and the chip is rebuilt atomically', async () => {
+  const env = makeEnv({
+    phase: 'claimed',
+    draft: '/brainstorm 帮我整理三个方向',
+    claim: { name: 'brainstorm', token: '/brainstorm ' },
+    occurrences: [],
+    attachmentIds: [],
+    draftRev: 1
+  });
+  assert.equal(env.controller.refine(), true);
+  assert.equal(env.f.calls.length, 1);
+  assert.equal(JSON.parse(env.f.calls[0].opts.body).text, '帮我整理三个方向');
+
+  env.f.resolveWith({ ok: true, refined: '请整理三个产品方向，并分别说明。' });
+  await flush();
+  assert.deepEqual(env.lastSetDraft(), {
+    text: '/brainstorm 请整理三个产品方向，并分别说明。',
+    references: [],
+    command: { token: '/brainstorm ' }
+  });
+  assert.equal(env.state.draft, '/brainstorm 请整理三个产品方向，并分别说明。');
+
+  assert.equal(env.controller.undo(), true);
+  assert.deepEqual(env.lastSetDraft(), {
+    text: '/brainstorm 帮我整理三个方向',
+    references: [],
+    command: { token: '/brainstorm ' }
+  });
+});
+
+test('claimed command chip with a mismatched claim fails closed without network', () => {
+  const env = makeEnv({
+    phase: 'claimed',
+    draft: '帮我整理三个方向',
+    claim: { name: 'brainstorm', token: '/brainstorm ' },
+    occurrences: [],
+    attachmentIds: [],
+    draftRev: 1
+  });
+  assert.equal(env.controller.refine(), false);
+  assert.equal(env.f.calls.length, 0);
+  assert.equal(env.controller.getState().errorCode, 'claim');
 });

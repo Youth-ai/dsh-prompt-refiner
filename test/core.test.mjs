@@ -466,3 +466,35 @@ test('parseRefineResponse normalizes success and failure bodies', () => {
   assert.equal(core.parseRefineResponse(null).error, 'bad-response');
   assert.equal(core.parseRefineResponse({ ok: true, refined: '   ' }).ok, false);
 });
+
+test('assessEligibility accepts a claimed command chip and checks its exact prefix', () => {
+  const base = { phase: 'claimed', occurrences: [], attachmentIds: [] };
+  assert.deepEqual(
+    core.assessEligibility({ ...base, draft: '/brainstorm 帮我整理三个方向', claim: { name: 'brainstorm', token: '/brainstorm ' } }),
+    { eligible: true, code: 'ok' }
+  );
+  assert.equal(
+    core.assessEligibility({ ...base, draft: '/brainstorm ', claim: { name: 'brainstorm', token: '/brainstorm ' } }).code,
+    'empty'
+  );
+  assert.equal(
+    core.assessEligibility({ ...base, draft: '/brainstorm 帮我整理', claim: { name: 'brainstorm', token: '/other ' } }).code,
+    'claim'
+  );
+  assert.equal(
+    core.assessEligibility({ ...base, draft: '/brainstorm 帮我整理', claim: null }).code,
+    'claim'
+  );
+});
+
+test('isApplyAllowed accepts a claimed command only with a matching command prefix', () => {
+  const captured = { sessionId: 's', draftRev: 3 };
+  assert.equal(
+    core.isApplyAllowed(captured, { sessionId: 's', phase: 'claimed', draft: '/brainstorm 整理', claim: { token: '/brainstorm ' }, draftRev: 3 }),
+    true
+  );
+  assert.equal(
+    core.isApplyAllowed(captured, { sessionId: 's', phase: 'claimed', draft: '整理', claim: { token: '/brainstorm ' }, draftRev: 3 }),
+    false
+  );
+});

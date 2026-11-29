@@ -184,8 +184,9 @@ test('handler: plugin dispose aborts an in-flight model call (no late success)',
   const req = makeReq('POST', { text: '请帮我 42' });
   const res = makeRes();
   const p = routes['/prompt-refiner/refine'].handler(req, res);
-  // let the handler reach the model call, then dispose the plugin
-  await new Promise((r) => setTimeout(r, 20));
+  // Let the handler finish the (possibly cold) trigger-catalog scan and reach
+  // the model call, then dispose the plugin.
+  await new Promise((r) => setTimeout(r, 150));
   for (const d of cleanups) { if (typeof d === 'function') d(); }
   await p;
   const body = JSON.parse(res.body);
